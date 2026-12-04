@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobile/core/demo_mode.dart';
 import 'package:mobile/core/widgets.dart';
@@ -285,6 +287,39 @@ FakeBackend useFakeBackend(WidgetTester tester) {
       'GET /api/v1/demo/route?scenario=none&from=P1&to=J2': (200, demoRouteOkFixture),
       'GET /api/v1/demo/route?scenario=heavy&from=P1&to=J2': (200, demoRouteDetourFixture),
       'GET /api/v1/demo/route?scenario=heavy&from=P1&to=P2': (200, demoRouteUnreachableFixture),
+      'GET /api/v1/route-points': (200, {
+        'is_demo': false,
+        'items': [
+          {'id': 'SEG01', 'node_id': 'N_000', 'name': 'Kha Vạn Cân (đoạn 1)', 'coordinates': [106.722, 10.829]},
+          {'id': 'SEG03', 'node_id': 'N_002', 'name': 'Võ Văn Ngân', 'coordinates': [106.757, 10.851]},
+        ],
+      }),
+      'GET /api/v1/route?from=SEG01&to=SEG03': (200, {
+        'status': 'detour',
+        'scenario': 'live',
+        'from_point': 'SEG01',
+        'to_point': 'SEG03',
+        'avoided_segments': ['Kha Vạn Cân (đoạn 2)'],
+        'messages': ['Đã tìm tuyến vòng tránh đoạn rủi ro cao: Kha Vạn Cân (đoạn 2).'],
+        'disclaimer': 'Định tuyến dựa trên dữ liệu thực.',
+        'is_demo': false,
+        'recommended': {
+          'length_m': 3200.0,
+          'eta_min': 6.4,
+          'max_level': 'yellow',
+          'edges': ['SEG01', 'SEG03'],
+          'blocked_edges': [],
+          'geometry': {'type': 'LineString', 'coordinates': [[106.722, 10.829], [106.757, 10.851]]},
+        },
+        'shortest': {
+          'length_m': 2800.0,
+          'eta_min': 5.6,
+          'max_level': 'red',
+          'edges': ['SEG01', 'SEG02'],
+          'blocked_edges': ['SEG02'],
+          'geometry': {'type': 'LineString', 'coordinates': [[106.722, 10.829], [106.757, 10.851]]},
+        },
+      }),
     });
   api = ApiService(Dio(BaseOptions(baseUrl: 'http://test'))..httpClientAdapter = backend);
   BaseMap.tiles = false;
@@ -811,7 +846,7 @@ void main() {
       expect(find.text('Gợi ý đường đi (Mô phỏng)'), findsOneWidget);
     });
 
-    testWidgets('tapping route button when simulation mode is off prompts dialog', (tester) async {
+    testWidgets('tapping route button when simulation mode is off opens real routing', (tester) async {
       SharedPreferences.setMockInitialValues({});
       useFakeBackend(tester);
       demoMode.setEnabled(false);
@@ -821,14 +856,156 @@ void main() {
       await tester.tap(find.byTooltip('Gợi ý đường đi'));
       await tester.pumpAndSettle();
 
+      expect(demoMode.value.enabled, isFalse);
       expect(find.text('Gợi ý đường đi'), findsOneWidget);
-      expect(find.text('Bật chế độ mô phỏng'), findsOneWidget);
+      expect(find.textContaining('ĐỊNH TUYẾN DỮ LIỆU THỰC'), findsOneWidget);
+      expect(find.text('Đường vòng tránh ngập'), findsOneWidget);
+    });
 
-      await tester.tap(find.text('Bật chế độ mô phỏng'));
+    testWidgets('map shows live Open-Meteo weather pill and segment sheet displays risk score & reasons',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final backend = useFakeBackend(tester);
+      backend.routes['GET /api/v1/weather/current'] = (200, {
+        'observed_at': '2026-11-12T09:00:00+07:00',
+        'temperature_2m': 29.4,
+        'relative_humidity_2m': 88.0,
+        'precipitation': 14.5,
+        'wind_speed_10m': 11.0,
+      });
+      backend.routes['GET /api/v1/map/risks'] = (200, {
+        ...risks,
+        'features': [
+          {
+            'type': 'Feature',
+            'geometry': {
+              'type': 'LineString',
+              'coordinates': [[106.72, 10.83], [106.73, 10.84]],
+            },
+            'properties': {
+              'segment_id': 'SEG01',
+              'name': 'Kha Vạn Cân',
+              'probability': 0.78,
+              'risk_score': 78.0,
+              'risk_level': 'red',
+              'elev_min_m': 4.0,
+              'risk_reasons': ['Địa hình trũng thấp (cao độ min 4.0 m, dốc 0.25%)'],
+              'report_summary': {'active': 1, 'flooded': 1},
+            },
+          },
+        ],
+      });
+
+      await tester.pumpWidget(const FloodApp());
       await tester.pumpAndSettle();
 
-      expect(demoMode.value.enabled, isTrue);
-      expect(find.text('Gợi ý đường đi (Mô phỏng)'), findsOneWidget);
+      expect(find.textContaining('14.5 mm/h'), findsOneWidget);
+      expect(find.textContaining('29.4°C'), findsOneWidget);
+      expect(find.text('1 đoạn nguy cơ cao'), findsOneWidget);
+
+      final seg = RoadSegment.fromFeature(
+          (backend.routes['GET /api/v1/map/risks']!.$2 as Map<String, dynamic>)['features'][0]
+              as Map<String, dynamic>);
+      final mapState = tester.state(find.byType(MapTab)) as dynamic;
+      mapState.showSegment(seg);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Điểm nguy cơ: 78/100'), findsOneWidget);
+      expect(find.textContaining('Cao độ min 4.0 m'), findsOneWidget);
+      expect(find.textContaining('Địa hình trũng thấp'), findsOneWidget);
+    });
+
+    testWidgets('report form auto-analyzes photo and ReportCard shows AI verification badge',
+        (tester) async {
+      final backend = useFakeBackend(tester);
+      final tmpDir = Directory.systemTemp.createTempSync('flood_ui_test_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      // Minimal valid 1x1 PNG
+      final imgFile = File('${tmpDir.path}/sample.png')
+        ..writeAsBytesSync(base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        ));
+
+      backend.routes['POST /api/v1/uploads/analyze'] = (200, {
+        'ai_flood_level': 'heavy',
+        'ai_confidence': 0.91,
+        'ai_verified': true,
+        'mode': 'onnx',
+      });
+      backend.routes['POST /api/v1/uploads'] = (201, {'image_url': '/uploads/aabbccddeeff00112233445566778899.png'});
+      backend.routes['POST /api/v1/reports'] = (201, reports['items']![0]);
+
+      final segment = RoadSegment.fromFeature(segmentFeature('SEG01', 'Võ Văn Ngân'));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.push<bool>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ReportScreen(
+                    segment: segment,
+                    pickImageOverride: (ImageSource _) async => imgFile.path,
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Chọn ảnh'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('AI gợi ý: Ngập nặng · 91%'), findsOneWidget);
+      await tester.tap(find.text('Gửi báo cáo'));
+      await tester.pumpAndSettle();
+
+      final posted = backend.requests.singleWhere((r) => r.path == '/api/v1/reports').data as Map;
+      expect(posted['flood_level'], 'heavy');
+      expect(posted['ai_flood_level'], 'heavy');
+      expect(posted['ai_verified'], isTrue);
+
+      final verifiedReport = Report.fromJson({
+        'id': 50,
+        'segment_id': 'SEG01',
+        'lat': 10.85,
+        'lon': 106.77,
+        'flood_level': 'heavy',
+        'status': 'new',
+        'age_minutes': 3,
+        'ai_flood_level': 'heavy',
+        'ai_confidence': 0.91,
+        'ai_verified': true,
+      });
+      final reviewReport = Report.fromJson({
+        'id': 51,
+        'segment_id': 'SEG01',
+        'lat': 10.85,
+        'lon': 106.77,
+        'flood_level': 'heavy',
+        'status': 'new',
+        'age_minutes': 3,
+        'ai_flood_level': 'light',
+        'ai_confidence': 0.52,
+        'ai_verified': false,
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              ReportCard(verifiedReport, place: 'Kha Vạn Cân'),
+              ReportCard(reviewReport, place: 'Võ Văn Ngân'),
+            ],
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('AI xác thực'), findsOneWidget);
+      expect(find.textContaining('Cần kiểm tra'), findsOneWidget);
     });
   });
 }

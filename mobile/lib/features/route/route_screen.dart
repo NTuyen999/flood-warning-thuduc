@@ -43,23 +43,37 @@ class _RouteScreenState extends State<RouteScreen> {
   }
 
   void _onDemoModeChanged() {
-    if (_fromPoint != null && _toPoint != null) {
-      _findRoute();
-    }
+    _loadPoints();
   }
 
   Future<void> _loadPoints() async {
+    setState(() {
+      _loadingPoints = true;
+      _error = null;
+    });
     try {
-      final points = await api.getDemoRoutePoints();
+      final isDemo = demoMode.value.enabled;
+      final points = isDemo ? await api.getDemoRoutePoints() : await api.getRoutePoints();
       if (!mounted) return;
       setState(() {
         _points = points;
         _loadingPoints = false;
 
-        // Set default selection
         if (points.isNotEmpty) {
-          _fromPoint = widget.initialFrom ?? (points.any((p) => p.id == 'P1') ? 'P1' : points.first.id);
-          _toPoint = widget.initialTo ?? (points.any((p) => p.id == 'J2') ? 'J2' : points.last.id);
+          final hasFrom = _fromPoint != null && points.any((p) => p.id == _fromPoint);
+          final hasTo = _toPoint != null && points.any((p) => p.id == _toPoint);
+          if (!hasFrom) {
+            _fromPoint = widget.initialFrom != null && points.any((p) => p.id == widget.initialFrom)
+                ? widget.initialFrom
+                : (points.any((p) => p.id == 'P1') ? 'P1' : points.first.id);
+          }
+          if (!hasTo) {
+            _toPoint = widget.initialTo != null && points.any((p) => p.id == widget.initialTo)
+                ? widget.initialTo
+                : (points.any((p) => p.id == 'J2')
+                    ? 'J2'
+                    : (points.length > 2 ? points[2].id : points.last.id));
+          }
         }
       });
       _findRoute();
@@ -80,11 +94,16 @@ class _RouteScreenState extends State<RouteScreen> {
     });
 
     try {
-      final result = await api.getDemoRoute(
-        scenario: demoMode.value.scenario,
-        fromPoint: _fromPoint!,
-        toPoint: _toPoint!,
-      );
+      final result = demoMode.value.enabled
+          ? await api.getDemoRoute(
+              scenario: demoMode.value.scenario,
+              fromPoint: _fromPoint!,
+              toPoint: _toPoint!,
+            )
+          : await api.getRoute(
+              fromPoint: _fromPoint!,
+              toPoint: _toPoint!,
+            );
       if (!mounted) return;
       setState(() {
         _result = result;
@@ -137,7 +156,11 @@ class _RouteScreenState extends State<RouteScreen> {
               style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 16),
             ),
           ),
-          Pill(Icons.layers, demoScenarioLabel(res.scenario), Colors.blueGrey),
+          Pill(
+            res.isDemo ? Icons.layers : Icons.public,
+            res.isDemo ? demoScenarioLabel(res.scenario) : 'Dữ liệu thực',
+            Colors.blueGrey,
+          ),
         ],
       ),
     );
@@ -153,32 +176,43 @@ class _RouteScreenState extends State<RouteScreen> {
   Widget build(BuildContext context) {
     final res = _result;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Gợi ý đường đi (Mô phỏng)'),
-      ),
-      body: ValueListenableBuilder<DemoState>(
-        valueListenable: demoMode,
-        builder: (context, state, _) {
-          return Column(
+    return ValueListenableBuilder<DemoState>(
+      valueListenable: demoMode,
+      builder: (context, state, _) {
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(state.enabled ? 'Gợi ý đường đi (Mô phỏng)' : 'Gợi ý đường đi'),
+          ),
+          body: Column(
             children: [
-              // Simulation Banner
+              // Mode Banner
               Container(
                 width: double.infinity,
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+                color: state.enabled
+                    ? Theme.of(context).colorScheme.tertiaryContainer
+                    : Theme.of(context).colorScheme.primaryContainer,
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                 child: Row(
                   children: [
-                    Icon(Icons.science,
-                        size: 18, color: Theme.of(context).colorScheme.onTertiaryContainer),
+                    Icon(
+                      state.enabled ? Icons.science : Icons.route,
+                      size: 18,
+                      color: state.enabled
+                          ? Theme.of(context).colorScheme.onTertiaryContainer
+                          : Theme.of(context).colorScheme.onPrimaryContainer,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'ĐANG XEM DỮ LIỆU MÔ PHỎNG – không phải dự báo thật',
+                        state.enabled
+                            ? 'ĐANG XEM DỮ LIỆU MÔ PHỎNG – không phải dự báo thật'
+                            : 'ĐỊNH TUYẾN DỮ LIỆU THỰC (DEM + Open-Meteo + Báo cáo)',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.onTertiaryContainer,
+                          color: state.enabled
+                              ? Theme.of(context).colorScheme.onTertiaryContainer
+                              : Theme.of(context).colorScheme.onPrimaryContainer,
                         ),
                       ),
                     ),
@@ -194,39 +228,41 @@ class _RouteScreenState extends State<RouteScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Scenario Chip Selector
-                      Row(
-                        children: [
-                          const Text('Kịch bản:', style: TextStyle(fontWeight: FontWeight.bold)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  for (final sc in [
-                                    ('none', 'Không mưa'),
-                                    ('moderate', 'Mưa vừa'),
-                                    ('heavy', 'Mưa nhiều'),
-                                  ])
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 6),
-                                      child: ChoiceChip(
-                                        label: Text(sc.$2),
-                                        selected: state.scenario == sc.$1,
-                                        onSelected: (_) {
-                                          demoMode.setScenario(sc.$1);
-                                          _findRoute();
-                                        },
+                      if (state.enabled) ...[
+                        // Scenario Chip Selector
+                        Row(
+                          children: [
+                            const Text('Kịch bản:', style: TextStyle(fontWeight: FontWeight.bold)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    for (final sc in [
+                                      ('none', 'Không mưa'),
+                                      ('moderate', 'Mưa vừa'),
+                                      ('heavy', 'Mưa nhiều'),
+                                    ])
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 6),
+                                        child: ChoiceChip(
+                                          label: Text(sc.$2),
+                                          selected: state.scenario == sc.$1,
+                                          onSelected: (_) {
+                                            demoMode.setScenario(sc.$1);
+                                            _findRoute();
+                                          },
+                                        ),
                                       ),
-                                    ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ],
 
                       // From - To Dropdowns
                       Row(
@@ -511,9 +547,9 @@ class _RouteScreenState extends State<RouteScreen> {
                           ),
               ),
             ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }

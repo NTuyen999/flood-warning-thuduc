@@ -72,7 +72,13 @@ CREATE TABLE IF NOT EXISTS reports (
     observed_at  TIMESTAMPTZ NOT NULL,
     note         TEXT CHECK (length(note) <= 500),
     image_url    TEXT,
+    ai_flood_level TEXT CHECK (ai_flood_level IN ('none', 'light', 'heavy')),
+    ai_confidence  REAL CHECK (ai_confidence BETWEEN 0 AND 1),
+    ai_verified    BOOLEAN NOT NULL DEFAULT FALSE,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS ai_flood_level TEXT CHECK (ai_flood_level IN ('none', 'light', 'heavy'));
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS ai_confidence REAL CHECK (ai_confidence BETWEEN 0 AND 1);
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS ai_verified BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS reports_location_idx ON reports USING GIST (location);
 CREATE INDEX IF NOT EXISTS reports_segment_time_idx ON reports (segment_id, observed_at DESC);

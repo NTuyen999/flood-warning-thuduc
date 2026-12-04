@@ -11,3 +11,5 @@ uvicorn==0.54.0
 psycopg[binary]==3.3.8
 psycopg-pool==3.3.3
 python-multipart==0.0.33
+onnxruntime==1.32.0
+pillow==13.0.0

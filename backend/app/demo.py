@@ -4,7 +4,6 @@ Prefix: /api/v1/demo
 No DB dependency.
 """
 
-import heapq
 import json
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +11,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
-from . import config
+from . import config, routing
 
 router = APIRouter(prefix="/api/v1/demo", tags=["demo"])
 
@@ -322,84 +321,12 @@ def get_demo_route(
         reverse_e["coordinates"] = list(reversed(e["coordinates"]))
         adj[e["to_node"]].append(reverse_e)
 
-    # Multipliers for cost
-    MULTIPLIERS = {"green": 1.0, "yellow": 1.4, "orange": 4.0, "red": float("inf")}
+    node_ids = {n["id"] for n in _NETWORK_DATA["nodes"]}
+    rec_path, _ = routing.run_dijkstra(adj, node_ids, start_node["id"], end_node["id"], use_risk_cost=True)
+    short_path, _ = routing.run_dijkstra(adj, node_ids, start_node["id"], end_node["id"], use_risk_cost=False)
 
-    def run_dijkstra(use_risk_cost=True):
-        """
-        Dijkstra algorithm.
-        If use_risk_cost=True: cost = length * multiplier, excludes red edges.
-        If use_risk_cost=False: cost = length, ignores risk levels.
-        Dead-end rule: dead-end alley edge allowed only if start or end node is in that dead-end alley.
-        """
-        start_id = start_node["id"]
-        end_id = end_node["id"]
-
-        # pq: (cost, current_node_id, path_edges)
-        pq = [(0.0, start_id, [])]
-        best_cost = {n["id"]: float("inf") for n in _NETWORK_DATA["nodes"]}
-        best_cost[start_id] = 0.0
-
-        while pq:
-            cost, u, path = heapq.heappop(pq)
-
-            if cost > best_cost[u]:
-                continue
-
-            if u == end_id:
-                return path, cost
-
-            for edge in adj[u]:
-                v = edge["to"]
-
-                # Dead-end rule:
-                if edge["dead_end"]:
-                    # Dead end edge can only be traversed if start_id or end_id is either edge's from or to node
-                    if start_id not in (edge["from"], edge["to"]) and end_id not in (edge["from"], edge["to"]):
-                        continue
-
-                mult = MULTIPLIERS[edge["level"]] if use_risk_cost else 1.0
-                if mult == float("inf"):
-                    continue
-
-                edge_cost = edge["length_m"] * mult
-                new_cost = cost + edge_cost
-
-                if new_cost < best_cost[v]:
-                    best_cost[v] = new_cost
-                    heapq.heappush(pq, (new_cost, v, path + [edge]))
-
-        return None, float("inf")
-
-    rec_path, rec_cost = run_dijkstra(use_risk_cost=True)
-    short_path, short_cost = run_dijkstra(use_risk_cost=False)
-
-    # Combine coordinates and edges for path
-    def build_path_payload(path_edges):
-        if not path_edges:
-            return None
-        total_len = sum(e["length_m"] for e in path_edges)
-        eta = round(max(1.0, total_len / 500.0), 1)  # 500 m/min = 30 km/h
-        max_lvl = "green"
-        coords = []
-        edge_ids = []
-        for i, e in enumerate(path_edges):
-            edge_ids.append(e["id"])
-            max_lvl = _max_level(max_lvl, e["level"])
-            c_list = e["coordinates"]
-            if i > 0:
-                c_list = c_list[1:]  # avoid duplicate point at junction
-            coords.extend(c_list)
-        return {
-            "length_m": round(total_len, 1),
-            "eta_min": eta,
-            "max_level": max_lvl,
-            "edges": edge_ids,
-            "geometry": {"type": "LineString", "coordinates": coords},
-        }
-
-    rec_payload = build_path_payload(rec_path)
-    short_payload = build_path_payload(short_path)
+    rec_payload = routing.build_path_payload(rec_path)
+    short_payload = routing.build_path_payload(short_path)
 
     blocked_in_shortest = [e["id"] for e in (short_path or []) if e["blocked"]]
 

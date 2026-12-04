@@ -170,3 +170,161 @@ def explain_feature(item):
 
 def now_local():
     return datetime.now(live.LOCAL_TZ)
+
+
+# ------------------------------------------------------------
+# Per-segment terrain + ML risk scoring (0-100)
+# ------------------------------------------------------------
+
+_ELEVATION_JSON = config.BACKEND_DIR.parent / "data" / "processed" / "segment_elevation.json"
+_RISK_MODEL_PATH = config.BACKEND_DIR.parent / "ml" / "saved_models" / "segment_risk_model.joblib"
+
+
+@lru_cache(maxsize=1)
+def load_segment_elevations() -> dict[str, dict]:
+    if not _ELEVATION_JSON.is_file():
+        return {}
+    payload = json.loads(_ELEVATION_JSON.read_text(encoding="utf-8"))
+    return payload.get("segments", {})
+
+
+@lru_cache(maxsize=1)
+def load_segment_risk_bundle() -> dict | None:
+    if not _RISK_MODEL_PATH.is_file():
+        return None
+    import joblib
+    return joblib.load(_RISK_MODEL_PATH)
+
+
+def _segment_reasons(
+    elev: dict,
+    tier: int,
+    rain_1h: float,
+    hum: float,
+    base_prob: float,
+    flooded_reports: int,
+) -> list[str]:
+    reasons: list[str] = []
+    if elev:
+        emin = float(elev.get("elev_min_m", 10.0))
+        slope = float(elev.get("slope_pct", 0.5))
+        if emin <= 5.5:
+            reasons.append(f"Địa hình trũng thấp (cao độ min {emin:.1f} m, dốc {slope:.2f}%)")
+        elif emin <= 10.0:
+            reasons.append(f"Cao độ trung bình thấp ({emin:.1f} m, dốc {slope:.2f}%)")
+        else:
+            reasons.append(f"Cao độ cao hơn mặt bằng ({emin:.1f} m, dốc {slope:.2f}%)")
+
+    if tier >= 2:
+        reasons.append("Thuộc trục đường hay ngập cục bộ tại TP Thủ Đức")
+    elif tier == 1:
+        reasons.append("Có điểm thoát nước cục bộ cần lưu ý khi mưa lớn")
+
+    if rain_1h > 0.2:
+        reasons.append(f"Mưa hiện tại {rain_1h:.1f} mm/h · Độ ẩm {hum:.0f}%")
+    elif base_prob >= 0.15:
+        reasons.append(f"Dự báo khả năng mưa lớn khu vực {round(base_prob * 100)}%")
+
+    if flooded_reports > 0:
+        reasons.append(f"Có {flooded_reports} báo cáo ngập đang hiệu lực")
+    return reasons
+
+
+def score_all_segments(rows: list[dict], weather_row: dict | None = None) -> list[dict]:
+    """Enrich map_risks DB rows with per-segment risk_score (0-100), risk_level and reasons."""
+    elevs = load_segment_elevations()
+    bundle = load_segment_risk_bundle()
+    tiers = (bundle or {}).get("hotspot_tiers", {})
+    reg = (bundle or {}).get("score_regressor") if bundle else None
+    feature_cols = (bundle or {}).get("feature_cols", [])
+
+    rain_1h = max(0.0, float((weather_row or {}).get("precipitation") or 0.0))
+    hum = float((weather_row or {}).get("relative_humidity_2m") or 80.0)
+    pressure = float((weather_row or {}).get("pressure_msl") or 1009.0)
+    obs = (weather_row or {}).get("observed_at")
+    month = getattr(obs, "month", now_local().month)
+    rainy_season = 1 if 5 <= month <= 11 else 0
+
+    feature_rows = []
+    valid_indices = []
+    for idx, r in enumerate(rows):
+        base_p = r.get("probability")
+        sid = r["segment_id"]
+        if base_p is None:
+            continue
+        ev = elevs.get(sid)
+        if not ev or reg is None:
+            continue
+        road_name = ev.get("road_name", "")
+        tier = int(tiers.get(road_name, 0))
+        # Blend live observed rain with forecast rain probability signal
+        eff_rain_1h = max(rain_1h, float(base_p) * 12.0)
+        eff_rain_3h = max(rain_1h * 2.2, float(base_p) * 32.0)
+        eff_rain_6h = eff_rain_3h * 1.45
+        eff_rain_24h = eff_rain_6h * 1.35
+        feature_rows.append([
+            float(ev["elev_min_m"]),
+            float(ev["elev_mean_m"]),
+            float(ev["elev_std_m"]),
+            float(ev["elev_range_m"]),
+            float(ev["slope_pct"]),
+            float(ev["low_lying_score"]),
+            float(tier),
+            eff_rain_1h,
+            eff_rain_3h,
+            eff_rain_6h,
+            eff_rain_24h,
+            hum,
+            pressure,
+            float(rainy_season),
+        ])
+        valid_indices.append(idx)
+
+    predicted_scores: dict[int, float] = {}
+    if feature_rows and reg is not None and len(feature_cols) == 14:
+        import numpy as np
+        import pandas as pd
+
+        x_mat = pd.DataFrame(feature_rows, columns=feature_cols)
+        preds = np.clip(reg.predict(x_mat), 0.0, 100.0)
+        for row_idx, val in zip(valid_indices, preds):
+            predicted_scores[row_idx] = float(val)
+
+    enriched = []
+    for idx, r in enumerate(rows):
+        sid = r["segment_id"]
+        base_p = r.get("probability")
+        flooded = int(r.get("flooded") or 0)
+        ev = elevs.get(sid, {})
+        tier = int(tiers.get(ev.get("road_name", ""), 0))
+
+        if base_p is None:
+            enriched.append({
+                "probability": None,
+                "risk_score": None,
+                "risk_level": None,
+                "risk_reasons": [],
+                "elev_min_m": ev.get("elev_min_m"),
+                "elev_mean_m": ev.get("elev_mean_m"),
+            })
+            continue
+
+        raw_score = predicted_scores.get(idx, float(base_p) * 100.0)
+        if flooded > 0:
+            raw_score = min(100.0, raw_score + min(35.0, flooded * 15.0))
+        risk_score = round(min(100.0, max(0.0, raw_score)), 1)
+        eff_prob = round(risk_score / 100.0, 4)
+        lvl = risk_level(eff_prob)
+        if flooded >= 2 and lvl == "green":
+            lvl = "yellow"
+
+        reasons = _segment_reasons(ev, tier, rain_1h, hum, float(base_p), flooded)
+        enriched.append({
+            "probability": eff_prob,
+            "risk_score": risk_score,
+            "risk_level": lvl,
+            "risk_reasons": reasons,
+            "elev_min_m": ev.get("elev_min_m"),
+            "elev_mean_m": ev.get("elev_mean_m"),
+        })
+    return enriched

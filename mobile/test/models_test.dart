@@ -114,6 +114,35 @@ void main() {
         ],
       );
       expect(map.worstLevel, 'red');
+      expect(map.highRiskCount, 1);
+    });
+
+    test('RoadSegment.fromFeature parses riskScore, riskReasons and elevation', () {
+      final seg = RoadSegment.fromFeature({
+        'type': 'Feature',
+        'geometry': {
+          'type': 'LineString',
+          'coordinates': [
+            [106.72, 10.83],
+            [106.73, 10.84],
+          ],
+        },
+        'properties': {
+          'segment_id': 'SEG01',
+          'name': 'Kha Vạn Cân',
+          'probability': 0.72,
+          'risk_score': 72.4,
+          'risk_level': 'red',
+          'risk_reasons': ['Địa hình trũng thấp (cao độ min 4.0 m, dốc 0.25%)'],
+          'elev_min_m': 4.0,
+          'elev_mean_m': 5.0,
+          'report_summary': {'active': 1, 'flooded': 1},
+        },
+      });
+      expect(seg.riskScore, 72.4);
+      expect(seg.effectiveScore, 72.4);
+      expect(seg.elevMinM, 4.0);
+      expect(seg.riskReasons.single, contains('4.0 m'));
     });
   });
 
@@ -167,6 +196,34 @@ void main() {
       expect(rNew.imageUrl, '/uploads/img1.jpg');
       expect(rExp.active, isFalse);
       expect(rExp.segmentId, isNull);
+    });
+
+    test('ImageAnalysisResult.fromJson and AI metadata on Report parse correctly', () {
+      final analysis = ImageAnalysisResult.fromJson({
+        'ai_flood_level': 'heavy',
+        'ai_confidence': 0.91,
+        'ai_verified': true,
+        'mode': 'onnx',
+      });
+      expect(analysis.hasPrediction, isTrue);
+      expect(analysis.aiFloodLevel, 'heavy');
+      expect(analysis.aiVerified, isTrue);
+
+      final rep = Report.fromJson({
+        'id': 3,
+        'segment_id': 'SEG01',
+        'lat': 10.83,
+        'lon': 106.72,
+        'flood_level': 'heavy',
+        'status': 'new',
+        'age_minutes': 2,
+        'ai_flood_level': 'heavy',
+        'ai_confidence': 0.91,
+        'ai_verified': true,
+      });
+      expect(rep.aiFloodLevel, 'heavy');
+      expect(rep.aiConfidence, 0.91);
+      expect(rep.aiVerified, isTrue);
     });
   });
 

@@ -93,6 +93,7 @@ class RouteResult {
   final int? horizon;
   final RoutePath? recommended;
   final RoutePath? shortest;
+  final List<String> avoidedSegments;
   final List<String> messages;
   final String disclaimer;
   final bool isDemo;
@@ -105,6 +106,7 @@ class RouteResult {
     this.horizon,
     this.recommended,
     this.shortest,
+    this.avoidedSegments = const [],
     required this.messages,
     required this.disclaimer,
     required this.isDemo,
@@ -112,7 +114,7 @@ class RouteResult {
 
   factory RouteResult.fromJson(Map<String, dynamic> j) => RouteResult(
         status: j['status'] as String,
-        scenario: j['scenario'] as String,
+        scenario: (j['scenario'] as String?) ?? 'live',
         fromPoint: j['from_point'] as String,
         toPoint: j['to_point'] as String,
         horizon: j['horizon'] as int?,
@@ -122,8 +124,11 @@ class RouteResult {
         shortest: j['shortest'] != null
             ? RoutePath.fromJson(j['shortest'] as Map<String, dynamic>)
             : null,
+        avoidedSegments: [
+          for (final s in (j['avoided_segments'] as List? ?? const [])) s as String,
+        ],
         messages: [for (final m in (j['messages'] as List? ?? [])) m as String],
         disclaimer: (j['disclaimer'] as String?) ?? '',
-        isDemo: (j['is_demo'] as bool?) ?? true,
+        isDemo: (j['is_demo'] as bool?) ?? false,
       );
 }
