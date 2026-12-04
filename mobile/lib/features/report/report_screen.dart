@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../../core/risk_colors.dart';
 import '../../core/widgets.dart';
+import '../../data/models/report.dart';
 import '../../data/models/road_segment.dart';
 import '../../data/services/api.dart';
 import '../../data/services/api_service.dart';
@@ -15,8 +16,9 @@ import '../../data/services/api_service.dart';
 class ReportScreen extends StatefulWidget {
   /// Opened from a road segment: the pin starts on it.
   final RoadSegment? segment;
+  final Future<String?> Function(ImageSource)? pickImageOverride;
 
-  const ReportScreen({super.key, this.segment});
+  const ReportScreen({super.key, this.segment, this.pickImageOverride});
 
   @override
   State<ReportScreen> createState() => _ReportScreenState();
@@ -28,6 +30,8 @@ class _ReportScreenState extends State<ReportScreen> {
   late LatLng _pin = widget.segment?.middle ?? thuDucCenter;
   String? _level;
   String? _photo;
+  bool _analyzingPhoto = false;
+  ImageAnalysisResult? _aiAnalysis;
   bool _sending = false;
   String? _locationHint;
 
@@ -63,11 +67,41 @@ class _ReportScreenState extends State<ReportScreen> {
 
   Future<void> _pickPhoto(ImageSource source) async {
     try {
-      // Resized + recompressed so the upload stays far below the server's 5 MB limit.
-      final file = await ImagePicker().pickImage(source: source, maxWidth: 1600, imageQuality: 80);
-      if (file != null && mounted) setState(() => _photo = file.path);
+      String? path;
+      if (widget.pickImageOverride != null) {
+        path = await widget.pickImageOverride!(source);
+      } else {
+        // Resized + recompressed so the upload stays far below the server's 5 MB limit.
+        final file = await ImagePicker().pickImage(source: source, maxWidth: 1600, imageQuality: 80);
+        path = file?.path;
+      }
+      if (path != null && mounted) {
+        setState(() {
+          _photo = path;
+          _aiAnalysis = null;
+          _analyzingPhoto = true;
+        });
+        await _analyzePhoto(path);
+      }
     } catch (_) {
       _say('Không mở được máy ảnh hoặc thư viện ảnh.');
+    }
+  }
+
+  Future<void> _analyzePhoto(String path) async {
+    try {
+      final result = await api.analyzeImage(path);
+      if (!mounted || _photo != path) return;
+      setState(() {
+        _aiAnalysis = result;
+        _analyzingPhoto = false;
+        if (result.hasPrediction) {
+          _level = result.aiFloodLevel;
+        }
+      });
+    } catch (_) {
+      if (!mounted || _photo != path) return;
+      setState(() => _analyzingPhoto = false);
     }
   }
 
@@ -80,7 +114,14 @@ class _ReportScreenState extends State<ReportScreen> {
     setState(() => _sending = true);
     try {
       await api.sendReport(
-          at: _pin, floodLevel: _level!, note: _note.text.trim(), imagePath: _photo);
+        at: _pin,
+        floodLevel: _level!,
+        note: _note.text.trim(),
+        imagePath: _photo,
+        aiFloodLevel: _aiAnalysis?.aiFloodLevel,
+        aiConfidence: _aiAnalysis?.aiConfidence,
+        aiVerified: _aiAnalysis?.aiVerified ?? false,
+      );
       _say('Đã gửi báo cáo. Cảm ơn bạn!');
       if (mounted) Navigator.pop(context, true);
     } on ApiException catch (e) {
@@ -193,19 +234,82 @@ class _ReportScreenState extends State<ReportScreen> {
                 ),
               ),
             ])
-          else
+          else ...[
             Stack(alignment: Alignment.topRight, children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: Image.file(File(_photo!),
-                    height: 180, width: double.infinity, fit: BoxFit.cover),
+                child: Image.file(
+                  File(_photo!),
+                  height: 180,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Container(
+                    height: 180,
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    alignment: Alignment.center,
+                    child: const Icon(Icons.image, size: 48),
+                  ),
+                ),
               ),
               IconButton.filledTonal(
                 tooltip: 'Bỏ ảnh',
-                onPressed: () => setState(() => _photo = null),
+                onPressed: () => setState(() {
+                  _photo = null;
+                  _aiAnalysis = null;
+                  _analyzingPhoto = false;
+                }),
                 icon: const Icon(Icons.close),
               ),
             ]),
+            if (_analyzingPhoto)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    SizedBox(width: 8),
+                    Expanded(child: Text('Đang phân tích ảnh bằng AI...')),
+                  ],
+                ),
+              )
+            else if (_aiAnalysis != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Card(
+                  color: _aiAnalysis!.hasPrediction
+                      ? (_aiAnalysis!.aiVerified
+                          ? const Color(0xFF2E9E5B).withValues(alpha: 0.14)
+                          : const Color(0xFFF07C1B).withValues(alpha: 0.14))
+                      : Theme.of(context).colorScheme.surfaceContainerHighest,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _aiAnalysis!.hasPrediction
+                              ? (_aiAnalysis!.aiVerified ? Icons.auto_awesome : Icons.manage_search)
+                              : Icons.info_outline,
+                          color: _aiAnalysis!.hasPrediction
+                              ? (_aiAnalysis!.aiVerified ? const Color(0xFF2E9E5B) : const Color(0xFFF07C1B))
+                              : Colors.blueGrey,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _aiAnalysis!.hasPrediction
+                                ? 'AI gợi ý: ${floodLabel(_aiAnalysis!.aiFloodLevel!)}'
+                                    '${_aiAnalysis!.aiConfidence != null ? ' · ${(_aiAnalysis!.aiConfidence! * 100).round()}%' : ''}'
+                                    ' (bạn vẫn có thể chọn lại phía trên)'
+                                : (_aiAnalysis!.message ?? 'Chưa nạp model AI ảnh — vui lòng chọn mức ngập thủ công.'),
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: _note,

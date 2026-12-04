@@ -8,7 +8,11 @@ class RoadSegment {
   final String name;
   final List<LatLng> points;
   final double? probability;
+  final double? riskScore;
   final String? level;
+  final List<String> riskReasons;
+  final double? elevMinM;
+  final double? elevMeanM;
   final int activeReports;
   final int floodedReports;
   final String kind;
@@ -26,6 +30,10 @@ class RoadSegment {
     this.level,
     this.activeReports,
     this.floodedReports, {
+    this.riskScore,
+    this.riskReasons = const [],
+    this.elevMinM,
+    this.elevMeanM,
     this.kind = 'main',
     this.deadEnd = false,
     this.parentSegmentId,
@@ -35,6 +43,8 @@ class RoadSegment {
   });
 
   LatLng get middle => points[points.length ~/ 2];
+
+  double get effectiveScore => riskScore ?? ((probability ?? 0.0) * 100.0);
 
   factory RoadSegment.fromFeature(Map<String, dynamic> f) {
     final p = f['properties'] as Map<String, dynamic>;
@@ -51,6 +61,12 @@ class RoadSegment {
       p['risk_level'] as String?,
       (reports['active'] as int?) ?? 0,
       (reports['flooded'] as int?) ?? 0,
+      riskScore: (p['risk_score'] as num?)?.toDouble(),
+      riskReasons: [
+        for (final r in (p['risk_reasons'] as List? ?? const [])) r as String,
+      ],
+      elevMinM: (p['elev_min_m'] as num?)?.toDouble(),
+      elevMeanM: (p['elev_mean_m'] as num?)?.toDouble(),
       kind: (p['kind'] as String?) ?? 'main',
       deadEnd: (p['dead_end'] as bool?) ?? false,
       parentSegmentId: p['parent_segment_id'] as String?,
@@ -81,6 +97,9 @@ class RiskMap {
   String? get worstLevel => segments
       .map((s) => s.level)
       .fold<String?>(null, (a, b) => riskOrder.indexOf(b ?? '') > riskOrder.indexOf(a ?? '') ? b : a);
+
+  int get highRiskCount =>
+      segments.where((s) => s.level == 'orange' || s.level == 'red').length;
 
   String? segmentName(String? id) =>
       segments.where((s) => s.id == id).map((s) => s.name).firstOrNull;

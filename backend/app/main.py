@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
-from . import config, db, forecast
+from . import config, db, forecast, routing, vision
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("backend")
@@ -85,7 +85,7 @@ async def forecast_unavailable(_request, _exc):
 SEGMENT_COLUMNS = "segment_id, name, road_name, length_m, ST_AsGeoJSON(geom)::json AS geometry"
 REPORT_COLUMNS = """
     id, segment_id, ST_Y(location) AS lat, ST_X(location) AS lon, flood_level, status,
-    observed_at, note, image_url, created_at,
+    observed_at, note, image_url, ai_flood_level, ai_confidence, ai_verified, created_at,
     round(extract(epoch FROM now() - observed_at) / 60)::int AS age_minutes
 """
 POINT = "ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)"
@@ -238,41 +238,62 @@ def explain(segment_id: str = SegmentId, horizon: int = Query(1, ge=1, le=6)):
     }
 
 
+def _query_segment_risks(conn, horizon: int | None):
+    issued_at, stale = forecast.ensure_latest_run(conn)
+    expire_old_reports(conn)
+    weather_row = conn.execute("SELECT * FROM weather_hourly ORDER BY observed_at DESC LIMIT 1").fetchone()
+    rows = conn.execute(
+        """
+        WITH p AS (
+            SELECT segment_id, max(probability) AS probability FROM predictions
+            WHERE issued_at = %(issued)s AND model_version = %(v)s
+              AND (%(h)s::int IS NULL OR horizon = %(h)s)
+            GROUP BY segment_id
+        ), r AS (
+            SELECT segment_id, count(*) AS active,
+                   count(*) FILTER (WHERE flood_level <> 'none') AS flooded,
+                   max(observed_at) AS latest_at
+            FROM reports WHERE status IN ('new', 'verified') GROUP BY segment_id
+        )
+        SELECT s.segment_id, s.name, ST_AsGeoJSON(s.geom)::json AS geometry,
+               p.probability, r.active, r.flooded, r.latest_at
+        FROM road_segments s LEFT JOIN p USING (segment_id) LEFT JOIN r USING (segment_id)
+        ORDER BY s.segment_id
+        """,
+        {"issued": issued_at, "v": forecast.model_version(), "h": horizon},
+    ).fetchall()
+    scored = forecast.score_all_segments(rows, weather_row)
+    return issued_at, stale, rows, scored
+
+
+def _get_live_segment_states(horizon: int | None) -> dict[str, dict]:
+    with db.pool.connection() as conn:
+        _, _, rows, scored = _query_segment_risks(conn, horizon)
+    return {
+        r["segment_id"]: {**sc, "flooded": r["flooded"] or 0}
+        for r, sc in zip(rows, scored)
+    }
+
+
 @app.get("/api/v1/map/risks", tags=["gis"], summary="Segments + risk + report summary (GeoJSON)")
 def map_risks(horizon: int | None = Query(None, ge=1, le=6,
                                           description="Bỏ trống = mức cao nhất trong 6 giờ tới")):
     with db.pool.connection() as conn:
-        issued_at, stale = forecast.ensure_latest_run(conn)
-        expire_old_reports(conn)
-        rows = conn.execute(
-            """
-            WITH p AS (
-                SELECT segment_id, max(probability) AS probability FROM predictions
-                WHERE issued_at = %(issued)s AND model_version = %(v)s
-                  AND (%(h)s::int IS NULL OR horizon = %(h)s)
-                GROUP BY segment_id
-            ), r AS (
-                SELECT segment_id, count(*) AS active,
-                       count(*) FILTER (WHERE flood_level <> 'none') AS flooded,
-                       max(observed_at) AS latest_at
-                FROM reports WHERE status IN ('new', 'verified') GROUP BY segment_id
-            )
-            SELECT s.segment_id, s.name, ST_AsGeoJSON(s.geom)::json AS geometry,
-                   p.probability, r.active, r.flooded, r.latest_at
-            FROM road_segments s LEFT JOIN p USING (segment_id) LEFT JOIN r USING (segment_id)
-            ORDER BY s.segment_id
-            """,
-            {"issued": issued_at, "v": forecast.model_version(), "h": horizon},
-        ).fetchall()
+        issued_at, stale, rows, scored = _query_segment_risks(conn, horizon)
     features = []
-    for r in rows:
-        p = r["probability"]
+    for r, sc in zip(rows, scored):
         features.append({
             "type": "Feature",
             "geometry": r["geometry"],
             "properties": {
-                "segment_id": r["segment_id"], "name": r["name"], "probability": p,
-                "risk_level": forecast.risk_level(p) if p is not None else None,
+                "segment_id": r["segment_id"],
+                "name": r["name"],
+                "probability": sc["probability"],
+                "risk_score": sc["risk_score"],
+                "risk_level": sc["risk_level"],
+                "risk_reasons": sc["risk_reasons"],
+                "elev_min_m": sc["elev_min_m"],
+                "elev_mean_m": sc["elev_mean_m"],
                 "report_summary": {"active": r["active"] or 0, "flooded": r["flooded"] or 0,
                                    "latest_at": r["latest_at"]},
             },
@@ -285,6 +306,24 @@ def map_risks(horizon: int | None = Query(None, ge=1, le=6,
                    for b, lvl in zip(bounds, LEVEL_LABELS)],
         "features": features,
     }
+
+
+@app.get("/api/v1/route-points", tags=["routing"], summary="Danh sách điểm đi/đến trên mạng đường thật")
+def real_route_points():
+    return {"is_demo": False, "items": routing.get_real_route_points()}
+
+
+@app.get("/api/v1/route", tags=["routing"], summary="Định tuyến tránh ngập trên dữ liệu thật")
+def real_route(
+    from_point: str = Query("SEG01", alias="from", description="Mã đoạn đường hoặc nút đi"),
+    to_point: str = Query("SEG03", alias="to", description="Mã đoạn đường hoặc nút đến"),
+    horizon: int | None = Query(None, ge=1, le=6),
+):
+    states = _get_live_segment_states(horizon)
+    try:
+        return routing.compute_real_route(from_point, to_point, states, horizon=horizon)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 # ------------------------------------------------------------
@@ -301,6 +340,9 @@ class ReportIn(BaseModel):
     note: str | None = Field(None, max_length=500)
     image_url: str | None = Field(None, pattern=r"^/uploads/[0-9a-f]{32}\.(jpg|png|webp)$",
                                   description="Giá trị image_url trả về từ POST /api/v1/uploads")
+    ai_flood_level: Literal["none", "light", "heavy"] | None = None
+    ai_confidence: float | None = Field(None, ge=0.0, le=1.0)
+    ai_verified: bool = False
     device_id: str | None = Field(None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
     @model_validator(mode="after")
@@ -366,9 +408,10 @@ def create_report(body: ReportIn):
 
         new_id = conn.execute(
             f"""
-            INSERT INTO reports (segment_id, user_id, location, flood_level, observed_at, note, image_url)
+            INSERT INTO reports (segment_id, user_id, location, flood_level, observed_at, note, image_url,
+                                 ai_flood_level, ai_confidence, ai_verified)
             VALUES (%(segment_id)s, %(uid)s, {POINT}, %(flood_level)s, %(observed_at)s,
-                    %(note)s, %(image_url)s)
+                    %(note)s, %(image_url)s, %(ai_flood_level)s, %(ai_confidence)s, %(ai_verified)s)
             RETURNING id
             """,
             params,
@@ -432,18 +475,42 @@ def image_extension(data):
     return None
 
 
-@app.post("/api/v1/uploads", tags=["reports"], status_code=201,
-          summary="Upload a report photo (JPEG/PNG/WebP, max 5 MB)")
-def upload_image(file: UploadFile = File(...)):
+def _read_and_validate_upload(file: UploadFile) -> tuple[bytes, str]:
     data = file.file.read(config.MAX_UPLOAD_BYTES + 1)
     if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Ảnh lớn hơn 5 MB")
     ext = image_extension(data)  # check the bytes, not the client-supplied content type
     if not ext:
         raise HTTPException(415, "Chỉ nhận ảnh JPEG, PNG hoặc WebP")
+    return data, ext
+
+
+@app.post("/api/v1/uploads/analyze", tags=["reports"],
+          summary="Analyze a flood photo with ONNX classifier (safe fallback if model missing)")
+def analyze_upload(file: UploadFile = File(...)):
+    data, _ = _read_and_validate_upload(file)
+    try:
+        return vision.analyze_image_bytes(data)
+    except Exception as exc:
+        raise HTTPException(422, "Không thể đọc hoặc phân tích tệp ảnh") from exc
+
+
+@app.post("/api/v1/uploads", tags=["reports"], status_code=201,
+          summary="Upload a report photo (JPEG/PNG/WebP, max 5 MB)")
+def upload_image(file: UploadFile = File(...)):
+    data, ext = _read_and_validate_upload(file)
     name = f"{uuid.uuid4().hex}.{ext}"
     (config.UPLOAD_DIR / name).write_bytes(data)
-    return {"image_url": f"/uploads/{name}"}
+    analysis = None
+    if vision.get_onnx_path().is_file():
+        try:
+            analysis = vision.analyze_image_bytes(data)
+        except Exception:
+            analysis = {"mode": "analysis_error", "ai_flood_level": None,
+                        "ai_confidence": None, "ai_verified": False}
+    else:
+        analysis = vision.analyze_image_bytes(data)
+    return {"image_url": f"/uploads/{name}", "analysis": analysis}
 
 
 from . import demo

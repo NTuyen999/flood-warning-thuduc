@@ -90,10 +90,25 @@ class ReportCard extends StatelessWidget {
                   ),
                 ),
           title: Text(floodLabel(report.floodLevel)),
-          subtitle: Text([
-            '${place ?? 'Ngoài các đoạn theo dõi'} · ${ago(report.ageMinutes)}',
-            if (report.note != null) report.note!,
-          ].join('\n')),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text([
+                '${place ?? 'Ngoài các đoạn theo dõi'} · ${ago(report.ageMinutes)}',
+                if (report.note != null) report.note!,
+              ].join('\n')),
+              if (report.aiFloodLevel != null) ...[
+                const SizedBox(height: 6),
+                Pill(
+                  report.aiVerified ? Icons.auto_awesome : Icons.manage_search,
+                  report.aiVerified
+                      ? 'AI xác thực · ${floodLabel(report.aiFloodLevel!)}'
+                      : 'Cần kiểm tra · AI: ${floodLabel(report.aiFloodLevel!)}',
+                  report.aiVerified ? const Color(0xFF2E9E5B) : const Color(0xFFF07C1B),
+                ),
+              ],
+            ],
+          ),
           trailing: Pill(statusIcon, statusLabel(report.status), statusColor),
         ),
       ),

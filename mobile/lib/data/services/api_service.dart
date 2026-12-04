@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:latlong2/latlong.dart';
 
@@ -128,6 +130,19 @@ class ApiService {
           queryParameters: {'limit': 100, 'segment_id': ?segmentId}),
       (d) => [for (final r in d['items'] as List) Report.fromJson(r as Map<String, dynamic>)]);
 
+  MultipartFile _photoPart(String imagePath) => MultipartFile.fromBytes(
+        File(imagePath).readAsBytesSync(),
+        filename: imagePath.split(RegExp(r'[/\\]')).last,
+      );
+
+  Future<ImageAnalysisResult> analyzeImage(String imagePath) => _call(
+        () async => _dio.post(
+          '/api/v1/uploads/analyze',
+          data: FormData.fromMap({'file': _photoPart(imagePath)}),
+        ),
+        (d) => ImageAnalysisResult.fromJson(d as Map<String, dynamic>),
+      );
+
   /// Uploads the photo first (if any), then sends the report. The server assigns the
   /// nearest road segment from the coordinates.
   Future<Report> sendReport({
@@ -135,12 +150,15 @@ class ApiService {
     required String floodLevel,
     String? note,
     String? imagePath,
+    String? aiFloodLevel,
+    double? aiConfidence,
+    bool aiVerified = false,
   }) =>
       _call(() async {
         String? imageUrl;
         if (imagePath != null) {
           final upload = await _dio.post('/api/v1/uploads',
-              data: FormData.fromMap({'file': await MultipartFile.fromFile(imagePath)}));
+              data: FormData.fromMap({'file': _photoPart(imagePath)}));
           imageUrl = upload.data['image_url'] as String;
         }
         return _dio.post('/api/v1/reports', data: {
@@ -149,8 +167,32 @@ class ApiService {
           'flood_level': floodLevel,
           if (note != null && note.isNotEmpty) 'note': note,
           'image_url': ?imageUrl,
+          if (aiFloodLevel != null) ...{
+            'ai_flood_level': aiFloodLevel,
+            'ai_confidence': aiConfidence,
+            'ai_verified': aiVerified,
+          },
         });
       }, (d) => Report.fromJson(d as Map<String, dynamic>));
+
+  Future<List<RoutePoint>> getRoutePoints() => _call(
+        () => _dio.get('/api/v1/route-points'),
+        (d) => [for (final p in d['items'] as List) RoutePoint.fromJson(p as Map<String, dynamic>)],
+      );
+
+  Future<RouteResult> getRoute({
+    required String fromPoint,
+    required String toPoint,
+    int? horizon,
+  }) =>
+      _call(
+        () => _dio.get('/api/v1/route', queryParameters: {
+          'from': fromPoint,
+          'to': toPoint,
+          'horizon': ?horizon,
+        }),
+        (d) => RouteResult.fromJson(d as Map<String, dynamic>),
+      );
 
   /// Absolute URL of a report photo ("/uploads/x.jpg" in the API).
   String imageUrl(String path) => '${_dio.options.baseUrl}$path';

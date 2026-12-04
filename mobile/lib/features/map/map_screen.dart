@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import '../../core/demo_mode.dart';
 import '../../core/risk_colors.dart';
 import '../../core/widgets.dart';
+import '../../data/models/forecast.dart';
 import '../../data/models/report.dart';
 import '../../data/models/road_segment.dart';
 import '../../data/services/api.dart';
@@ -42,12 +43,29 @@ class _MapTabState extends State<MapTab> {
   final _controller = MapController();
   LatLng? _me;
   RiskMap? _demoMap;
+  Weather? _weather;
 
   @override
   void initState() {
     super.initState();
     demoMode.addListener(_onDemoModeChanged);
     if (demoMode.value.enabled) _loadDemoMap();
+    _loadWeather();
+  }
+
+  @override
+  void didUpdateWidget(covariant MapTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.map.issuedAt != widget.map.issuedAt) {
+      _loadWeather();
+    }
+  }
+
+  Future<void> _loadWeather() async {
+    try {
+      final w = await api.getWeather();
+      if (mounted) setState(() => _weather = w);
+    } catch (_) {}
   }
 
   @override
@@ -92,41 +110,10 @@ class _MapTabState extends State<MapTab> {
   }
 
   void _openRouteScreen() {
-    if (!demoMode.value.enabled) {
-      showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          icon: const Icon(Icons.science, size: 36, color: Colors.amber),
-          title: const Text('Gợi ý đường đi'),
-          content: const Text(
-            'Tính năng gợi ý đường đi hiện chạy trên khu vực mạng mô phỏng thu nhỏ TP Thủ Đức.\n\n'
-            'Bật chế độ mô phỏng để trải nghiệm tính năng này?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                demoMode.setEnabled(true);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(builder: (_) => const RouteScreen()),
-                );
-              },
-              child: const Text('Bật chế độ mô phỏng'),
-            ),
-          ],
-        ),
-      );
-    } else {
-      Navigator.push(
-        context,
-        MaterialPageRoute<void>(builder: (_) => const RouteScreen()),
-      );
-    }
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => const RouteScreen()),
+    );
   }
 
   void showSegment(RoadSegment s) => showModalBottomSheet<void>(
@@ -197,9 +184,43 @@ class _MapTabState extends State<MapTab> {
                     ),
 
                   Text(riskSentence(s.level)),
-                  if (s.probability != null)
+                  if (s.riskScore != null || s.elevMinM != null) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (s.riskScore != null)
+                          Pill(
+                            Icons.speed,
+                            'Điểm nguy cơ: ${s.riskScore!.round()}/100',
+                            riskColor(s.level),
+                          ),
+                        if (s.elevMinM != null)
+                          Pill(
+                            Icons.terrain,
+                            'Cao độ min ${s.elevMinM!.toStringAsFixed(1)} m',
+                            Colors.teal,
+                          ),
+                      ],
+                    ),
+                  ] else if (s.probability != null)
                     Text('Khả năng mưa lớn ${_horizonText()}: ${percent(s.probability!)}',
                         style: text.bodySmall),
+                  if (s.riskReasons.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final reason in s.riskReasons)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('• ', style: TextStyle(fontWeight: FontWeight.bold)),
+                            Expanded(child: Text(reason, style: text.bodySmall)),
+                          ],
+                        ),
+                      ),
+                  ],
 
                   if (s.activeReports > 0) ...[
                     const SizedBox(height: 8),
@@ -455,14 +476,60 @@ class _MapTabState extends State<MapTab> {
             ),
 
           Card(
-            child: ListTile(
-              leading: Icon(riskIcon(map.worstLevel), color: riskColor(map.worstLevel), size: 36),
-              title: Text(isDemo
-                  ? 'Kịch bản mô phỏng: ${riskLabel(map.worstLevel)}'
-                  : 'Nguy cơ mưa lớn: ${riskLabel(map.worstLevel)}'),
-              subtitle: Text(map.stale
-                  ? 'Dữ liệu cũ từ ${_hm.format(map.issuedAt)}: nguồn thời tiết đang lỗi'
-                  : 'Cập nhật ${_hm.format(map.issuedAt)} · ${_horizonText()}'),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(riskIcon(map.worstLevel), color: riskColor(map.worstLevel), size: 32),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isDemo
+                                  ? 'Kịch bản mô phỏng: ${riskLabel(map.worstLevel)}'
+                                  : 'Nguy cơ mưa lớn: ${riskLabel(map.worstLevel)}',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            Text(
+                              map.stale
+                                  ? 'Dữ liệu cũ từ ${_hm.format(map.issuedAt)}: nguồn thời tiết đang lỗi'
+                                  : 'Cập nhật ${_hm.format(map.issuedAt)} · ${_horizonText()}',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      Pill(
+                        map.highRiskCount > 0 ? Icons.warning_amber_rounded : Icons.verified_outlined,
+                        map.highRiskCount > 0
+                            ? '${map.highRiskCount} đoạn nguy cơ cao'
+                            : 'Chưa có tuyến nguy cơ cao',
+                        map.highRiskCount > 0 ? const Color(0xFFF07C1B) : const Color(0xFF2E9E5B),
+                      ),
+                      if (!isDemo && _weather != null)
+                        Pill(
+                          Icons.water_drop_outlined,
+                          '${_weather!.precipitation.toStringAsFixed(1)} mm/h · '
+                          '${_weather!.temperature.toStringAsFixed(1)}°C · '
+                          '${_weather!.humidity.round()}%',
+                          Colors.blue,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           SingleChildScrollView(
