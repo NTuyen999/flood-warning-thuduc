@@ -13,6 +13,7 @@ import 'features/map/map_screen.dart';
 import 'features/map/segments_screen.dart';
 import 'features/report/history_screen.dart';
 import 'features/report/report_screen.dart';
+import 'features/weather/weather_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -60,7 +61,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const _titles = ['Bản đồ nguy cơ', 'Tuyến đường', 'Cộng đồng báo cáo'];
+  static const _titles = ['Bản đồ nguy cơ', 'Tuyến đường', 'Cộng đồng báo cáo', 'Thời tiết hiện giờ'];
 
   RiskMap? _map;
   List<Report> _reports = [];
@@ -68,6 +69,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _loading = false;
   int? _horizon;
   int _tab = 0;
+  bool _weatherTabOpened = false;
 
   @override
   void initState() {
@@ -219,26 +221,66 @@ class _HomeScreenState extends State<HomeScreen> {
               : const SizedBox(height: 4),
         ),
       ),
-      body: map == null
-          ? (_error == null
-              ? const Center(child: CircularProgressIndicator())
-              : ErrorRetry(_error!, _load))
-          : IndexedStack(index: _tab, children: [
-              MapTab(
-                map: map,
-                reports: _reports,
-                horizon: _horizon,
-                onHorizon: (h) {
-                  _horizon = h;
-                  _load();
-                },
-                onForecast: _openForecast,
-                onReport: _openReport,
-              ),
-              SegmentsTab(map: map, onTap: _openForecast),
-              ReportList(reports: _reports, placeOf: map.segmentName, onRefresh: _load),
-            ]),
-      floatingActionButton: map == null || _tab == 1
+      body: Column(
+        children: [
+          ValueListenableBuilder<bool>(
+            valueListenable: api.offlineMode,
+            builder: (context, offline, _) {
+              if (!offline) return const SizedBox.shrink();
+              return Material(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Row(
+                    children: [
+                      Icon(Icons.offline_pin_outlined,
+                          size: 18, color: Theme.of(context).colorScheme.onSecondaryContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Đang xem dữ liệu lưu trên máy (ngoại tuyến)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).colorScheme.onSecondaryContainer,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          Expanded(
+            child: map == null
+                ? (_error == null
+                    ? const Center(child: CircularProgressIndicator())
+                    : ErrorRetry(_error!, _load))
+                : IndexedStack(index: _tab, children: [
+                    MapTab(
+                      map: map,
+                      reports: _reports,
+                      horizon: _horizon,
+                      onHorizon: (h) {
+                        _horizon = h;
+                        _load();
+                      },
+                      onForecast: _openForecast,
+                      onReport: _openReport,
+                      onOpenWeather: () => setState(() {
+                        _tab = 3;
+                        _weatherTabOpened = true;
+                      }),
+                    ),
+                    SegmentsTab(map: map, onTap: _openForecast),
+                    ReportList(reports: _reports, placeOf: map.segmentName, onRefresh: _load),
+                    if (_weatherTabOpened) const WeatherTab() else const SizedBox.shrink(),
+                  ]),
+          ),
+        ],
+      ),
+      floatingActionButton: map == null || _tab == 1 || _tab == 3
           ? null
           : FloatingActionButton.extended(
               onPressed: _openReport,
@@ -247,7 +289,10 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
+        onDestinationSelected: (i) => setState(() {
+          _tab = i;
+          if (i == 3) _weatherTabOpened = true;
+        }),
         destinations: [
           const NavigationDestination(
               icon: Icon(Icons.map_outlined), selectedIcon: Icon(Icons.map), label: 'Bản đồ'),
@@ -260,6 +305,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             selectedIcon: const Icon(Icons.groups),
             label: 'Cộng đồng',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.wb_sunny_outlined),
+            selectedIcon: Icon(Icons.wb_sunny),
+            label: 'Thời tiết',
           ),
         ],
       ),

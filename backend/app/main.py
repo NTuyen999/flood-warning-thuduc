@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Literal
 
+import httpx
 import psycopg
 from fastapi import FastAPI, File, Header, HTTPException, Path, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -143,14 +144,63 @@ def road_segment(segment_id: str = SegmentId):
 # ------------------------------------------------------------
 
 @app.get("/api/v1/weather/current", tags=["forecast"], summary="Latest hourly weather used by the model")
-def weather_current():
+def weather_current(
+    lat: float | None = Query(None, ge=-90, le=90),
+    lon: float | None = Query(None, ge=-180, le=180),
+    location_name: str | None = Query(None, max_length=120),
+):
+    if lat is not None and lon is not None:
+        try:
+            resp = httpx.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "current": (
+                        "temperature_2m,relative_humidity_2m,apparent_temperature,"
+                        "pressure_msl,cloud_cover,wind_speed_10m,precipitation"
+                    ),
+                    "timezone": TIMEZONE,
+                },
+                timeout=5.0,
+            )
+            resp.raise_for_status()
+            cur = resp.json().get("current") or {}
+            if cur:
+                return {
+                    "observed_at": cur.get("time"),
+                    "temperature_2m": cur.get("temperature_2m"),
+                    "apparent_temperature": cur.get("apparent_temperature"),
+                    "relative_humidity_2m": cur.get("relative_humidity_2m"),
+                    "pressure_msl": cur.get("pressure_msl"),
+                    "cloud_cover": cur.get("cloud_cover"),
+                    "wind_speed_10m": cur.get("wind_speed_10m"),
+                    "precipitation": cur.get("precipitation"),
+                    "lat": lat,
+                    "lon": lon,
+                    "location_name": location_name,
+                    "source": "open-meteo-current",
+                    "timezone": TIMEZONE,
+                    "stale": False,
+                    "note": "Số liệu mô hình Open-Meteo theo tọa độ đã chọn.",
+                }
+        except Exception as exc:
+            log.warning("Location weather lookup failed for (%s, %s): %s", lat, lon, exc)
+
     with db.pool.connection() as conn:
         _, stale = forecast.ensure_latest_run(conn)
         row = conn.execute("SELECT * FROM weather_hourly ORDER BY observed_at DESC LIMIT 1").fetchone()
     if not row:
         raise HTTPException(503, "Chưa có dữ liệu thời tiết")
-    return {**row, "timezone": TIMEZONE, "stale": stale,
-            "note": "Số liệu mô hình Open-Meteo, không phải số đo trạm."}
+    return {
+        **row,
+        "lat": lat or 10.85,
+        "lon": lon or 106.77,
+        "location_name": location_name or "TP Thủ Đức, TP.HCM",
+        "timezone": TIMEZONE,
+        "stale": stale,
+        "note": "Số liệu mô hình Open-Meteo, không phải số đo trạm.",
+    }
 
 
 class HorizonOut(BaseModel):
