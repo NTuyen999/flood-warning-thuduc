@@ -238,3 +238,34 @@ def test_map_risks_endpoint_mocked_db(monkeypatch):
     assert props["SEG01"]["risk_score"] > props["SEG12"]["risk_score"]
     assert props["SEG01"]["elev_min_m"] == 4.0
     assert props["SEG01"]["risk_reasons"]
+
+
+def test_weather_current_custom_location(monkeypatch):
+    client = TestClient(main.app)
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "current": {
+                    "time": "2026-12-04T15:00",
+                    "temperature_2m": 31.2,
+                    "apparent_temperature": 35.0,
+                    "relative_humidity_2m": 65.0,
+                    "pressure_msl": 1009.5,
+                    "cloud_cover": 50.0,
+                    "wind_speed_10m": 7.5,
+                    "precipitation": 0.4,
+                }
+            }
+
+    monkeypatch.setattr(main.httpx, "get", lambda *a, **kw: FakeResp())
+    res = client.get("/api/v1/weather/current", params={"lat": 10.803, "lon": 106.733, "location_name": "Thao Dien"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["temperature_2m"] == 31.2
+    assert body["apparent_temperature"] == 35.0
+    assert body["location_name"] == "Thao Dien"
+    assert body["lat"] == 10.803

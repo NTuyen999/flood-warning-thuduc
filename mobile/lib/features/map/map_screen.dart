@@ -23,6 +23,7 @@ class MapTab extends StatefulWidget {
   final ValueChanged<int?> onHorizon;
   final void Function(RoadSegment) onForecast;
   final void Function(RoadSegment) onReport;
+  final VoidCallback? onOpenWeather;
 
   const MapTab({
     super.key,
@@ -32,6 +33,7 @@ class MapTab extends StatefulWidget {
     required this.onHorizon,
     required this.onForecast,
     required this.onReport,
+    this.onOpenWeather,
   });
 
   @override
@@ -519,12 +521,15 @@ class _MapTabState extends State<MapTab> {
                         map.highRiskCount > 0 ? const Color(0xFFF07C1B) : const Color(0xFF2E9E5B),
                       ),
                       if (!isDemo && _weather != null)
-                        Pill(
-                          Icons.water_drop_outlined,
-                          '${_weather!.precipitation.toStringAsFixed(1)} mm/h · '
-                          '${_weather!.temperature.toStringAsFixed(1)}°C · '
-                          '${_weather!.humidity.round()}%',
-                          Colors.blue,
+                        GestureDetector(
+                          onTap: widget.onOpenWeather,
+                          child: Pill(
+                            Icons.water_drop_outlined,
+                            '${_weather!.precipitation.toStringAsFixed(1)} mm/h · '
+                            '${_weather!.temperature.toStringAsFixed(1)}°C · '
+                            '${_weather!.humidity.round()}%',
+                            Colors.blue,
+                          ),
                         ),
                     ],
                   ),

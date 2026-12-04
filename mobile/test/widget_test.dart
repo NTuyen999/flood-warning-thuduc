@@ -1007,5 +1007,76 @@ void main() {
       expect(find.textContaining('AI xác thực'), findsOneWidget);
       expect(find.textContaining('Cần kiểm tra'), findsOneWidget);
     });
+
+    testWidgets('offline cache, bundled seed and arbitrary 2-point routing work when server is down',
+        (tester) async {
+      await tester.runAsync(() async {
+        SharedPreferences.setMockInitialValues({});
+        final backend = useFakeBackend(tester);
+        api = ApiService(
+          Dio(BaseOptions(baseUrl: 'http://test'))..httpClientAdapter = backend,
+          true,
+        );
+
+        // 1. Live fetch populates SharedPreferences cache
+        final liveMap = await api.getRiskMap();
+        expect(liveMap.segments.length, 2);
+        expect(api.offlineMode.value, isFalse);
+
+        // 2. Shut down backend -> returns cached map & marks offlineMode true
+        backend.routes.clear();
+        final cachedMap = await api.getRiskMap();
+        expect(cachedMap.segments.length, 2);
+        expect(api.offlineMode.value, isTrue);
+
+        // 3. Clear cache (fresh install offline) -> loads 29-segment seed + offline Dijkstra
+        SharedPreferences.setMockInitialValues({});
+        final seededMap = await api.getRiskMap();
+        expect(seededMap.segments.length, 29);
+
+        final offlineRoute = await api.getRoute(fromPoint: 'SEG01', toPoint: 'SEG20');
+        expect(offlineRoute.scenario, 'offline');
+        expect(offlineRoute.recommended, isNotNull);
+        expect(offlineRoute.recommended!.geometry.length, greaterThan(1));
+      });
+    });
+
+    testWidgets('weather tab displays Uiverse card and allows choosing location', (tester) async {
+      SharedPreferences.setMockInitialValues({'weather_use_gps': false});
+      final backend = useFakeBackend(tester);
+      backend.routes['GET /api/v1/weather/current'] = (200, {
+        'observed_at': '2026-12-04T13:00:00+07:00',
+        'temperature_2m': 30.7,
+        'apparent_temperature': 34.2,
+        'relative_humidity_2m': 59.0,
+        'pressure_msl': 1010.0,
+        'cloud_cover': 40.0,
+        'wind_speed_10m': 8.5,
+        'precipitation': 0.0,
+      });
+
+      await tester.pumpWidget(const FloodApp());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Thời tiết'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('30.7 °C'), findsOneWidget);
+      expect(find.text('59%'), findsOneWidget);
+      expect(find.text('8.5 Km/h'), findsOneWidget);
+      expect(find.text('34.2 °C'), findsOneWidget);
+      expect(find.text('1010 mbar'), findsOneWidget);
+      expect(find.text('Khô ráo · An toàn'), findsOneWidget);
+
+      await tester.tap(find.text('Chọn địa điểm'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Quốc Hương · Thảo Điền'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Quốc Hương · Thảo Điền'), findsWidgets);
+      final req = backend.requests.lastWhere((r) => r.path == '/api/v1/weather/current');
+      expect(req.queryParameters['lat'], 10.803);
+      expect(req.queryParameters['lon'], 106.733);
+    });
   });
 }

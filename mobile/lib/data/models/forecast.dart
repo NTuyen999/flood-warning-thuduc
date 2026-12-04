@@ -78,14 +78,48 @@ class Weather {
   final double humidity;
   final double precipitation;
   final double windSpeed;
+  final double pressureMsl;
+  final double cloudCover;
+  final double? apparentTemperature;
+  final String? locationName;
+  final double? lat;
+  final double? lon;
 
-  Weather(this.observedAt, this.temperature, this.humidity, this.precipitation, this.windSpeed);
+  Weather(
+    this.observedAt,
+    this.temperature,
+    this.humidity,
+    this.precipitation,
+    this.windSpeed, {
+    this.pressureMsl = 1010.0,
+    this.cloudCover = 0.0,
+    this.apparentTemperature,
+    this.locationName,
+    this.lat,
+    this.lon,
+  });
+
+  /// Steadman apparent temperature fallback when API omits apparent_temperature.
+  double get realFeel {
+    if (apparentTemperature != null) return apparentTemperature!;
+    final t = temperature;
+    final h = humidity;
+    // Standard vapor pressure approximation + wind chill adjustment
+    final e = (h / 100.0) * 6.105 * (17.27 * t / (237.7 + t) > 0 ? 1.0 + (17.27 * t / (237.7 + t)) * 0.55 : 1.0);
+    return t + 0.33 * e - 0.70 * (windSpeed / 3.6) - 4.0;
+  }
 
   factory Weather.fromJson(Map<String, dynamic> j) => Weather(
-    DateTime.parse(j['observed_at'] as String).toLocal(),
-    (j['temperature_2m'] as num).toDouble(),
-    (j['relative_humidity_2m'] as num).toDouble(),
-    (j['precipitation'] as num).toDouble(),
-    (j['wind_speed_10m'] as num).toDouble(),
-  );
+        DateTime.parse(j['observed_at'] as String).toLocal(),
+        (j['temperature_2m'] as num).toDouble(),
+        (j['relative_humidity_2m'] as num).toDouble(),
+        ((j['precipitation'] as num?) ?? 0).toDouble(),
+        ((j['wind_speed_10m'] as num?) ?? 0).toDouble(),
+        pressureMsl: ((j['pressure_msl'] as num?) ?? 1010.0).toDouble(),
+        cloudCover: ((j['cloud_cover'] as num?) ?? 0.0).toDouble(),
+        apparentTemperature: (j['apparent_temperature'] as num?)?.toDouble(),
+        locationName: j['location_name'] as String?,
+        lat: (j['lat'] as num?)?.toDouble(),
+        lon: (j['lon'] as num?)?.toDouble(),
+      );
 }
